@@ -1,0 +1,7 @@
+node_modules
+dist
+e2e/shots
+e2e/node_modules
+*.gguf
+models-ocr/
+models/

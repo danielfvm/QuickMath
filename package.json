@@ -1,0 +1,37 @@
+{
+  "name": "quickmath",
+  "version": "1.0.0",
+  "description": "Handwritten math on an infinite whiteboard: read with an in-browser model, solved exactly by a calculator. Runs entirely in your browser.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc",
+    "peer": "peerjs --port 9000 --path /quickmath"
+  },
+  "keywords": [],
+  "type": "module",
+  "dependencies": {
+    "@cortex-js/compute-engine": "^0.173.0",
+    "@wllama/wllama": "^4.0.0",
+    "katex": "^0.19.1",
+    "marked": "^18.4.1",
+    "onnxruntime-web": "^1.31.1",
+    "peerjs": "^1.5.5",
+    "perfect-freehand": "^1.2.3"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.8",
+    "@types/node": "^26.6.12",
+    "coi-serviceworker": "^0.1.7",
+    "peer": "^1.0.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  },
+  "private": true,
+  "homepage": "https://danielfvm.github.io/QuickMath/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/danielfvm/QuickMath.git"
+  }
+}
