@@ -86,7 +86,7 @@ node tools.mjs && node e2e.mjs && node model.mjs && node collab.mjs   # screensh
 | `model.mjs` | draws ∫₁⁵ x² dx: reading, the calculator's steps, Fix, Ask, √17·sin(0.7), multi-line work, line splitting, switching readers, Stop, deleting stored models |
 | `collab.mjs` | three browsers on one board: live strokes, pointers, undo, erasing, late joiners, leaving, the host stopping |
 
-`tools/ocrbench.py` compares the readers on your own handwriting samples (see `testdata/`).
+`tools/ocrbench.py <out.json> <images…>` compares the readers on your own handwriting samples.
 
 ## Code layout
 
