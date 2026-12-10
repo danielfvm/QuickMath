@@ -3,6 +3,19 @@
   <head>
     <!-- GitHub Pages can't send COOP/COEP headers; this service worker adds them (multithreaded WebAssembly needs them) -->
     <script src="coi-serviceworker.min.js"></script>
+    <script>
+      // once the service worker controls the page, reload once so its headers apply
+      (function () {
+        var sw = navigator.serviceWorker;
+        if (!sw || window.crossOriginIsolated) return;
+        var again = function () {
+          if (window.crossOriginIsolated || sessionStorage.getItem('qm-coi-reload')) return;
+          sessionStorage.setItem('qm-coi-reload', '1');
+          location.reload();
+        };
+        if (sw.controller) again(); else sw.addEventListener('controllerchange', again);
+      })();
+    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <meta name="color-scheme" content="light dark" />
