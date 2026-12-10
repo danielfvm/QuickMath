@@ -388,7 +388,9 @@ async function startCard(kind: Kind, img: string, rect: Rect, question?: string,
 }
 
 function buildMessages(card: Card, upto: number): Message[] {
-  const askWithImage = card.kind === 'ask' && card.read !== undefined && !explainPrompt(card.calc, card.turns[0].q);
+  // Ask, and follow-up questions on any card, also get the picture: a question may be about
+  // labels or a part of the drawing the reader didn't pass on
+  const askWithImage = card.read !== undefined && ((card.kind === 'ask' && !explainPrompt(card.calc, card.turns[0].q)) || upto > 0);
   const msgs: Message[] = [askWithImage
     ? { role: 'user', content: [{ type: 'image', data: dataUrlToBuffer(card.img) }, { type: 'text', text: solvePrompt(card) }] }
     : card.read !== undefined

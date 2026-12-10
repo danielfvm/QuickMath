@@ -240,6 +240,68 @@ function calcLines(lines: string[]): CalcResult | null {
   return items.length ? { type: 'derived', items } : null;
 }
 
+/**
+ * Lines that give values and ask for one: "a = √30", "b = √20", "a + b = c", "c =". Known values
+ * are put into each line; a line left with one unknown is solved for it, until nothing changes.
+ * Used when something is asked (or several values follow), so a line-by-line worked solution of
+ * one equation ("3x+5=20", "3x=15") is still treated as that equation.
+ */
+function calcVariables(lines: string[]): CalcResult | null {
+  const known = new Map<string, J>();
+  const order: string[] = [];
+  const steps: string[] = [];
+  let asked: string | null = null;
+  const eqs: { L: J; R: J; tex: string; done: boolean }[] = [];
+  for (const line of lines) {
+    const k = line.indexOf('=');
+    if (k < 0) continue;
+    const lhs = line.slice(0, k).trim(), rhs = line.slice(k + 1).trim();
+    if (rhs === '' || /^\??$|^\\?\?$|^\\text\{\?\}$/.test(rhs)) {
+      const q = ce.parse(lhs);
+      if (q.isValid && typeof q.json === 'string') asked = q.json;
+      continue;
+    }
+    const L = ce.parse(lhs), R = ce.parse(rhs);
+    if (!L.isValid || !R.isValid) return null;
+    eqs.push({ L: L.json, R: R.json, tex: line, done: false });
+  }
+  if (!eqs.length) return null;
+  const subst = (j: J) => { let r = j; for (const [k, v] of known) r = replaceSym(r, k, v); return r; };
+  for (let progress = true; progress;) {
+    progress = false;
+    for (const e of eqs) {
+      if (e.done) continue;
+      const g = ce.box(['Subtract', subst(e.L), subst(e.R)]);
+      const u = g.unknowns;
+      if (u.length === 0) { e.done = true; continue; }
+      if (u.length !== 1) continue;
+      const v = u[0];
+      let val: Boxed | null = null, how = '';
+      // "c = a + b" or "a + b = c": the value is the other side
+      for (const [side, other] of [[e.L, e.R], [e.R, e.L]] as [J, J][]) {
+        if (side === v) { val = nicest(ce.box(subst(other))); how = has(other, v) ? '' : texOf(ce.box(other)); break; }
+      }
+      if (!val) {
+        const sols = ce.box(['Equal', subst(e.L), subst(e.R)]).solve(v);
+        if (!sols || sols.length !== 1) continue;
+        val = nicest(sols[0]); how = `solve:${e.tex}`;
+      }
+      if (has(val.json, v) || approxOf(val) === null && val.unknowns.length) continue;
+      known.set(v, val.json); order.push(v); e.done = true; progress = true;
+      const vtex = texOf(val), a = approxOf(val);
+      const approx = a !== null && !/^-?\d+(\.\d+)?$/.test(vtex) ? ` \\approx ${fmtNum(a)}` : '';
+      if (how.startsWith('solve:')) {
+        const used = [...known.keys()].filter((k) => k !== v && (has(e.L, k) || has(e.R, k)));
+        steps.push(`${used.length ? `Put ${used.map((k) => `$${k} = ${texOf(ce.box(known.get(k)!))}$`).join(', ')} into` : 'Solve'} $${how.slice(6)}$${used.length ? ' and solve' : ''}: $${v} = ${vtex}${approx}$`);
+      } else steps.push(`$${v} = ${how && how !== vtex ? `${how} = ` : ''}${vtex}${approx}$`);
+    }
+  }
+  const target = asked ?? (order.length >= 2 ? order[order.length - 1] : null);
+  if (!target || !known.has(target)) return null;
+  const val = ce.box(known.get(target)!);
+  return { type: 'value', input: target, value: value(val), parts: [], steps };
+}
+
 // ---------------------------------------------------------------- the calculator's own working
 const replaceSym = (j: J, v: string, by: J): J => (j === v ? by : Array.isArray(j) ? [j[0], ...j.slice(1).map((a) => replaceSym(a, v, by))] : j);
 const exact = (j: J) => ce.box(j).evaluate();
@@ -398,11 +460,13 @@ function derivedSteps(items: DerivedItem[]): string[] {
   return out;
 }
 
-function calc(tex: string): CalcResult {
-  const r = calcInner(tex);
+function calc(full: string): CalcResult {
+  const r = calcInner(full);
+  // worked steps written under a problem: the calculator solved the first line, explain that one
+  const tex = r.type === 'solve' || (r.type === 'value' && !r.steps) ? full.split('\n').map((l) => l.trim()).filter(Boolean)[0] ?? full : full;
   try {
     if (r.type === 'derived') r.steps = derivedSteps(r.items);
-    else if (r.type === 'value') {
+    else if (r.type === 'value' && !r.steps) {
       const e = parseClean(tex);
       r.steps = integralSteps(e.json, r.input, r.value)
         ?? [...r.parts.map((p) => `$${p.tex} \\approx ${p.approx}$`), `$${r.input} = ${r.value.exact}$${r.value.approx ? ` $\\approx ${r.value.approx}$` : ''}`];
@@ -417,7 +481,7 @@ function calc(tex: string): CalcResult {
 function calcInner(tex: string): CalcResult {
   const lines = tex.split('\n').map((l) => l.trim()).filter(Boolean);
   if (lines.length > 1 || /\?\s*$/.test(lines[0] ?? '')) {
-    const r = calcLines(lines);
+    const r = calcLines(lines) ?? calcVariables(lines);
     if (r) return r;
     if (lines.length > 1) return calcInner(lines[0]); // worked steps: the first line is the problem
   }
