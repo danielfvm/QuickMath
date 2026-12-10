@@ -318,6 +318,29 @@ export class Board {
     this.ev.onSelectionChange?.(r, r ? this.rectToScreen(r) : null);
   }
 
+  /** Paste copies of strokes centred on the pointer (or the middle of the view), as one undo step,
+   *  and select them. Pasting again at the same spot shifts each copy a little. */
+  pasteStrokes(src: Stroke[]): Stroke[] {
+    if (!src.length) return [];
+    const box = unionRect(src.map((s) => this.cached(s).bbox))!;
+    const sp = this.hover ?? { x: this.canvas.clientWidth / 2, y: this.canvas.clientHeight / 2 };
+    const at = this.toWorld(sp.x, sp.y);
+    const same = this.lastPaste && Math.hypot(this.lastPaste.x - at.x, this.lastPaste.y - at.y) < 1;
+    this.pasteCount = same ? this.pasteCount + 1 : 0;
+    this.lastPaste = at;
+    const shift = (this.pasteCount * 24) / this.cam.zoom;
+    const dx = at.x - (box.x + box.w / 2) + shift, dy = at.y - (box.y + box.h / 2) + shift;
+    const copies: Stroke[] = src.map((s) => ({ ...s, id: uid(), points: s.points.map((p) => [p[0] + dx, p[1] + dy, p[2]] as Point) }));
+    this.commit({ t: 'add', strokes: copies });
+    this.setTool('select');
+    this.selection = new Set(copies.map((s) => s.id));
+    this.emitSelection();
+    this.invalidate();
+    return copies;
+  }
+  private lastPaste: { x: number; y: number } | null = null;
+  private pasteCount = 0;
+
   deleteSelection() {
     const ss = this.selectedStrokes();
     if (!ss.length) return;
@@ -515,7 +538,10 @@ export class Board {
     if (!spacing) return [];
     const r = Math.max(spacing * 0.75, sc.size * 2);
     const sb = this.cached(sc).bbox;
-    const pad = { x: sb.x - r / 2, y: sb.y - r / 2, w: sb.w + r, h: sb.h + r };
+    // only ink within the scribble's outline (plus a small margin) counts: a loose zigzag's wide
+    // radius must not reach the neighbouring symbols
+    const m = Math.max(sc.size * 2, r * 0.2);
+    const pad = { x: sb.x - m, y: sb.y - m, w: sb.w + 2 * m, h: sb.h + 2 * m };
     const pts = sc.points;
     const hit: Stroke[] = [];
     for (const s of this.strokes) {

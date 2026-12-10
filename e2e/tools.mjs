@@ -56,6 +56,53 @@ const k2 = await n();
 await stroke(p, scribble(285, 245, 120, 75, 7));
 console.log('setting off: scribble kept, nothing erased:', await n() === k2 + 1, '| stored setting:', await p.evaluate(() => JSON.parse(localStorage.getItem('quickmath.settings.v1')).scribbleErase));
 await p.screenshot({ path: shots + '3c-scribble.png' });
+
+// Copy, cut and paste (through the real clipboard events)
+await p.evaluate(() => window.quickmath.board.clearAll());
+await p.keyboard.press('b');
+await write(p, '3x', 300, 250, 60);
+const k3 = await n();
+const key = async (k, cmd) => { await p.keyboard.down('Control'); await p.keyboard.press(k, { commands: [cmd] }); await p.keyboard.up('Control'); await sleep(150); };
+const bounds = () => p.evaluate(() => { const b = window.quickmath.board.selectionBounds(); return b && { x: Math.round(b.x), y: Math.round(b.y) }; });
+await p.evaluate(() => window.quickmath.board.selectAll());
+const b0 = await bounds();
+await key('KeyC', 'Copy');
+await p.mouse.move(700, 600);
+await key('KeyV', 'Paste');
+const b1 = await bounds();
+console.log('PASTE: strokes', k3, '→', await n(), '| pasted copy selected:', await p.evaluate(() => window.quickmath.board.selection.size), '| moved to pointer:', b1 && b1.x > b0.x + 250 && b1.y > b0.y + 250);
+await key('KeyV', 'Paste');
+const b2 = await bounds();
+console.log('PASTE again at the same spot: shifted:', b2.x > b1.x && b2.y > b1.y, '| strokes', await n());
+await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control');
+console.log('undo removes one paste:', await n() === k3 * 2);
+await p.evaluate(() => window.quickmath.board.selectAll());
+await key('KeyX', 'Cut');
+console.log('CUT removes the selection:', await n() === 0, '| clipboard tagged:', (await p.evaluate(() => navigator.clipboard.readText())).startsWith('quickmath-strokes:'));
+await p.mouse.move(500, 700);
+await key('KeyV', 'Paste');
+console.log('paste after cut:', await n() === k3 * 2);
+await p.evaluate(() => navigator.clipboard.writeText('quickmath-strokes:[{"kind":"pen","color":"x","size":"NaN","points":"bad"}]'));
+await key('KeyV', 'Paste');
+console.log('malformed clipboard ignored:', await n() === k3 * 2);
+const tab2 = await b.newPage();
+await tab2.goto('http://localhost:5173/', { waitUntil: 'networkidle0' });
+await p.bringToFront(); await p.evaluate(() => window.quickmath.board.selectAll()); await key('KeyC', 'Copy');
+await tab2.bringToFront(); await tab2.evaluate(() => window.quickmath.board.clearAll()); await tab2.mouse.move(600, 400);
+await tab2.keyboard.down('Control'); await tab2.keyboard.press('KeyV', { commands: ['Paste'] }); await tab2.keyboard.up('Control'); await sleep(200);
+console.log('paste into another tab:', await tab2.evaluate(() => window.quickmath.board.strokes.length), 'strokes');
+await tab2.close(); await p.bringToFront();
+await p.screenshot({ path: shots + '3d-paste.png' });
+// a new result scrolls the results list back to the top
+await p.evaluate(() => window.quickmath.board.clearAll());
+await p.keyboard.press('b');
+await write(p, '3x+5=20', 300, 250, 50);
+for (let i = 0; i < 4; i++) { await p.evaluate(() => window.quickmath.board.selectAll()); await p.click('#sel-bar [data-act="latex"]'); await sleep(300); await p.waitForFunction(() => !document.querySelector('.card.running'), { timeout: 60000 }); }
+await p.$eval('#cards', (c) => { c.scrollTop = c.scrollHeight; });
+const scrolledDown = await p.$eval('#cards', (c) => c.scrollTop);
+await p.evaluate(() => window.quickmath.board.selectAll()); await p.click('#sel-bar [data-act="solve"]');
+await sleep(900);
+console.log('NEW RESULT in view: list was at', scrolledDown, 'px, now at', await p.$eval('#cards', (c) => c.scrollTop), '| newest is a solution:', await p.$eval('#cards .card', (c) => c.classList.contains('kind-solve')));
 // zoom with ctrl+wheel
 const z0 = await p.evaluate(() => window.quickmath.board.cam.zoom);
 await p.keyboard.down('Control'); await p.mouse.move(600, 400); await p.mouse.wheel({ deltaY: -300 }); await p.keyboard.up('Control');

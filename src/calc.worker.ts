@@ -246,20 +246,103 @@ const exact = (j: J) => ce.box(j).evaluate();
 const num = (j: J) => approxOf(ce.box(j));
 const tx = (j: J) => texOf(ce.box(j));
 
+// ---------------------------------------------------------------- antiderivatives
+const jeq = (a: J, b: J) => JSON.stringify(a) === JSON.stringify(b);
+const replaceNode = (j: J, node: J, by: J): J => (jeq(j, node) ? by : Array.isArray(j) ? [j[0], ...j.slice(1).map((a) => replaceNode(a, node, by))] : j);
+const unsolved = (b: Boxed) => JSON.stringify(b.json).includes('Integrate');
+
+/** The parts of ∫ f dv as parsed: integrand, variable, limits (null when indefinite). */
+function integralParts(j: J): { body: J; v: string; lim: [J, J] | null } | null {
+  if (!Array.isArray(j) || j[0] !== 'Integrate') return null;
+  let body: J = j[1];
+  let v: string | null = null;
+  if (Array.isArray(body) && body[0] === 'Function') {
+    if (typeof body[2] === 'string') v = body[2];
+    body = Array.isArray(body[1]) && body[1][0] === 'Block' ? body[1][1] : body[1];
+  }
+  const L = j[2];
+  if (Array.isArray(L) && L[0] === 'Limits') {
+    if (typeof L[1] === 'string') v = L[1];
+    const def = L.length >= 4 && L[2] !== 'Nothing' && L[3] !== 'Nothing';
+    return v ? { body, v, lim: def ? [L[2], L[3]] : null } : null;
+  }
+  if (typeof L === 'string') v = L;
+  return v ? { body, v, lim: null } : null;
+}
+
+/** Is F an antiderivative of f in v? Differentiated and compared at sample points. */
+function isAntiderivative(F: Boxed, f: J, v: string): boolean | null {
+  const dF = ce.box(['D', F.json, v]).evaluate();
+  if (JSON.stringify(dF.json).includes('"D"')) return null;
+  return equivalent(dF, ce.box(f));
+}
+
+/** Roots of something linear in v, like √v, ∛v, √(2v+1): the candidates for u-substitution. */
+function rootTerms(j: J, v: string, out: { node: J; k: number; inner: J }[] = []) {
+  if (!Array.isArray(j)) return out;
+  let k = 0, inner: J = null;
+  if (j[0] === 'Sqrt') { k = 2; inner = j[1]; }
+  else if (j[0] === 'Root' && typeof j[2] === 'number' && Number.isInteger(j[2]) && j[2] > 1) { k = j[2]; inner = j[1]; }
+  if (k && has(inner, v) && !out.some((o) => jeq(o.node, j))) out.push({ node: j, k, inner });
+  for (const a of j.slice(1)) rootTerms(a, v, out);
+  return out;
+}
+
+/** An antiderivative of f in v, with the working: directly, or by substituting u for a root. */
+function antiderivative(f: J, v: string): { F: Boxed; steps: string[] } | null {
+  const direct = ce.box(['Integrate', f, v]).evaluate();
+  if (!unsolved(direct)) return { F: direct, steps: [`Find an antiderivative of $${tx(f)}$: $F(${v}) = ${texOf(direct)}$`] };
+  const u = ['u', 't', 'w', 's'].find((x) => !has(f, x));
+  if (!u) return null;
+  for (const { node, k, inner } of rootTerms(f, v)) {
+    // inner = a·v + b
+    const g0 = num(replaceSym(inner, v, 0)), g1 = num(replaceSym(inner, v, 1)), g2 = num(replaceSym(inner, v, 2));
+    if (g0 === null || g1 === null || g2 === null || Math.abs(g2 - 2 * g1 + g0) > 1e-9) continue;
+    const a = exact(['Subtract', replaceSym(inner, v, 1), replaceSym(inner, v, 0)]).json, b = exact(replaceSym(inner, v, 0)).json;
+    if (Math.abs(g1 - g0) < 1e-12) continue;
+    const vOfU = nicest(ce.box(['Divide', ['Subtract', ['Power', u, k], b], a])).json; // v = (u^k − b)/a
+    const dv = nicest(ce.box(['Divide', ['Multiply', k, ['Power', u, k - 1]], a])).json; // dv = k·u^(k−1)/a du
+    const g = nicest(ce.box(['Multiply', replaceSym(replaceNode(f, node, u), v, vOfU), dv]));
+    if (has(g.json, v)) continue;
+    const G = ce.box(['Integrate', g.json, u]).evaluate();
+    if (unsolved(G)) continue;
+    const F = nicest(ce.box(replaceSym(G.json, u, node)));
+    if (isAntiderivative(F, f, v) !== true) continue;
+    return {
+      F,
+      steps: [
+        `Substitute $${u} = ${tx(node)}$: then $${v} = ${tx(vOfU)}$ and $d${v} = ${tx(dv)}\\,d${u}$`,
+        `The integral becomes $\\int ${texOf(g)}\\,d${u} = ${texOf(G)}$`,
+        `Substitute back $${u} = ${tx(node)}$: $F(${v}) = ${texOf(F)}$`,
+      ],
+    };
+  }
+  return null;
+}
+
+/** ∫ f dv without limits: an antiderivative + C, with the working. */
+function indefinite(j: J, input: string): CalcResult | null {
+  const p = integralParts(j);
+  if (!p || p.lim) return null;
+  const r = antiderivative(p.body, p.v);
+  if (!r) return null;
+  const steps = r.steps.slice();
+  steps.push(`Check: differentiating $F(${p.v})$ gives back $${tx(p.body)}$ ✓`);
+  return { type: 'expression', input, result: `${texOf(r.F)} + C`, steps };
+}
+
 /** ∫_a^b f dx: antiderivative, then F(b) − F(a). Null when there is no closed form. */
 function integralSteps(j: J, input: string, result: Val): string[] | null {
-  if (!Array.isArray(j) || j[0] !== 'Integrate') return null;
-  const lim = j[2];
-  if (!Array.isArray(lim) || lim[0] !== 'Limits' || lim.length < 4) return null;
-  const [, v, a, b] = lim as [string, string, J, J];
-  let body: J = j[1];
-  if (Array.isArray(body) && body[0] === 'Function') body = Array.isArray(body[1]) && body[1][0] === 'Block' ? body[1][1] : body[1];
-  const F = ce.box(['Integrate', body, v]).evaluate();
-  if (JSON.stringify(F.json).includes('Integrate')) return null;
+  const p = integralParts(j);
+  if (!p?.lim) return null;
+  const { v } = p, [a, b] = p.lim;
+  const anti = antiderivative(p.body, v);
+  if (!anti) return null;
+  const F = anti.F;
   const Fb = exact(replaceSym(F.json, v, b)), Fa = exact(replaceSym(F.json, v, a));
   const at = (x: J) => `F(${tx(x)})`;
   return [
-    `Find an antiderivative of $${tx(body)}$: $F(${v}) = ${texOf(F)}$`,
+    ...anti.steps,
     `Evaluate it at the limits: $${at(b)} = ${texOf(Fb)}$ and $${at(a)} = ${texOf(Fa)}$`,
     `Subtract: $${input} = ${at(b)} - ${at(a)} = ${texOf(Fb)} - ${/^-/.test(texOf(Fa)) ? `(${texOf(Fa)})` : texOf(Fa)} = ${result.exact}$${result.approx ? ` $\\approx ${result.approx}$` : ''}`,
   ];
@@ -357,6 +440,12 @@ function calcInner(tex: string): CalcResult {
     // keep the formula as it was read (the engine reorders terms)
     return { type: 'value', input: clean(tex), value: v, parts: [...m].map(([t, a]) => ({ tex: t, approx: a })) };
   }
+  // indefinite integral: the engine directly, else by substitution, with the working
+  if (e.operator === 'Integrate') {
+    const r = indefinite(e.json, clean(tex));
+    if (r) return r;
+    if (unsolved(ev)) return { type: 'none', reason: 'No closed form found' };
+  }
   // symbolic: report only if the engine actually did something (integral, derivative, simplification)
   const res = texOf(ev);
   if (res === texOf(e)) return { type: 'none', reason: 'Nothing to compute' };
@@ -392,11 +481,24 @@ function compare(tex: string, expected: string[]): boolean | null {
   return sawParsable ? false : null;
 }
 
+/** Is the last formula of an answer an antiderivative for the integral `integral`? null: can't tell. */
+function checkAntiderivative(answer: string, integral: string): boolean | null {
+  const p = integralParts(parseClean(integral).json);
+  if (!p || p.lim) return null;
+  const sides = answer.split(/=/).map((x) => x.trim().replace(/[.,]\s*$/, '')).filter(Boolean);
+  const last = sides[sides.length - 1];
+  if (!last || /\\int/.test(last)) return null;
+  const F = ce.parse(last.replace(/\+\s*(C|c|K)\s*$/, ''));
+  if (!F.isValid || !F.unknowns.includes(p.v) || F.unknowns.some((x) => x !== p.v)) return null;
+  return isAntiderivative(F, p.body, p.v);
+}
+
 self.onmessage = (ev: MessageEvent<CalcRequest>) => {
   const req = ev.data;
   try {
     if (req.op === 'calc') postMessage({ id: req.id, result: calc(req.tex) });
     else if (req.op === 'answer') postMessage({ id: req.id, result: answerValue(req.tex) });
+    else if (req.op === 'antiderivative') postMessage({ id: req.id, result: checkAntiderivative(req.tex, req.integral) });
     else postMessage({ id: req.id, result: compare(req.tex, req.expected) });
   } catch (e) {
     postMessage({ id: req.id, result: req.op === 'calc' ? { type: 'none', reason: String(e) } : null });

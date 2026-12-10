@@ -21,7 +21,8 @@ export interface DerivedItem {
 export type CalcRequest =
   | { id: number; op: 'calc'; tex: string }
   | { id: number; op: 'answer'; tex: string }
-  | { id: number; op: 'compare'; tex: string; expected: string[] };
+  | { id: number; op: 'compare'; tex: string; expected: string[] }
+  | { id: number; op: 'antiderivative'; tex: string; integral: string };
 
 const TIMEOUT_MS = 6000;
 let worker: Worker | null = null;
@@ -39,7 +40,7 @@ function getWorker() {
   return worker;
 }
 
-function ask<T>(req: { op: CalcRequest['op']; tex: string; expected?: string[] }, fallback: T): Promise<T> {
+function ask<T>(req: { op: CalcRequest['op']; tex: string; expected?: string[]; integral?: string }, fallback: T): Promise<T> {
   const id = ++seq;
   return new Promise<T>((resolve) => {
     const timer = setTimeout(() => {
@@ -58,6 +59,8 @@ export const answerValue = (tex: string) => ask<number | null>({ op: 'answer', t
 /** Is the model's answer `tex` equivalent to one of the expected expressions? null: can't tell. */
 export const compareAnswer = (tex: string, expected: string[]) => ask<boolean | null>({ op: 'compare', tex, expected }, null);
 
+/** Does differentiating the answer `tex` give back the integrand of the indefinite `integral`? null: can't tell. */
+export const checkAntiderivative = (tex: string, integral: string) => ask<boolean | null>({ op: 'antiderivative', tex, integral }, null);
 /** Expressions the final answer should be equivalent to (symbolic results). */
 export function expectedExprs(c: CalcResult | undefined): string[] {
   if (c?.type === 'derived') return c.items.filter((i) => i.status === 'asked').map((i) => i.result);

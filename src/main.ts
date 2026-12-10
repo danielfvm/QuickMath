@@ -6,7 +6,7 @@ import { glyphCount, readRows, splitLines } from './lines';
 import { splitImageLines } from './imagelines';
 import { Collab } from './collab';
 import { Engine, MODELS, MMPROJ_MB, type Message } from './engine';
-import { answerValue, calcHint, calcTex, calculate, compareAnswer, expectedExprs, expectedValues, explainPrompt, finalTex, matches, solved, type CalcResult } from './calc';
+import { answerValue, calcHint, calcTex, calculate, checkAntiderivative, compareAnswer, expectedExprs, expectedValues, explainPrompt, finalTex, matches, solved, type CalcResult } from './calc';
 import { icon } from './icons';
 import { escapeHtml, normalizeRead, renderLines, renderMarkdown, renderTex, splitSteps } from './render';
 
@@ -65,10 +65,21 @@ function solvePrompt(card: Card): string {
 async function checkAnswer(card: Card, text: string): Promise<Turn['check']> {
   const expected = expectedValues(card.calc);
   const exprs = expectedExprs(card.calc);
-  if (!expected.length && !exprs.length) return undefined;
   const st = splitSteps(text);
   const src = st.answer?.body || text;
   const maths = [...src.matchAll(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$([^$\n]+?)\$/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]);
+  // an indefinite integral: differentiate the answer and compare with the integrand. This also
+  // works when the calculator found no antiderivative itself, and allows any constant.
+  if (card.read && /\\int/.test(card.read)) {
+    let sawWrong = false;
+    for (const m of (maths.length ? maths : [src]).slice(-3).reverse()) {
+      const r = await checkAntiderivative(m, card.read);
+      if (r) return 'match';
+      if (r === false) sawWrong = true;
+    }
+    if (sawWrong) return 'mismatch';
+  }
+  if (!expected.length && !exprs.length) return undefined;
   if (exprs.length) {
     // symbolic result (e.g. a derivative): does any of the last formulas equal it?
     let sawWrong = false;
@@ -161,6 +172,7 @@ document.querySelector('#app')!.innerHTML = `
       <tr><td><kbd>Ctrl A</kbd></td><td>Select all</td><td><kbd>Del</kbd></td><td>Delete selection</td></tr>
       <tr><td><kbd>S</kbd></td><td>Solve selection</td><td><kbd>L</kbd></td><td>LaTeX of selection</td></tr>
       <tr><td><kbd>Q</kbd></td><td>Ask about selection</td><td><kbd>0</kbd></td><td>Reset zoom</td></tr>
+      <tr><td><kbd>Ctrl C</kbd> <kbd>Ctrl X</kbd></td><td>Copy / cut selection</td><td><kbd>Ctrl V</kbd></td><td>Paste at the pointer</td></tr>
       <tr><td><kbd>Esc</kbd></td><td>Deselect</td><td></td><td></td></tr>
     </table>
     <p class="muted">Middle mouse or right drag pans too. Pinch with two fingers on touch screens. The back end of a stylus erases. Scribble over writing with the pen to erase it (can be turned off in Settings).</p>
@@ -505,6 +517,8 @@ function mountCard(card: Card, top = false) {
   card.el = el;
   if (top) cardsEl.prepend(el); else cardsEl.append(el);
   renderCard(card);
+  // a new result goes on top: bring it into view
+  if (top) cardsEl.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 
 function assistantPrompt(card: Card, i: number): string {
@@ -528,7 +542,9 @@ function statusBadge(t: Turn): string {
 }
 
 function checkBadge(card: Card, check: Turn['check']): string {
+  if (check === 'match' && !solved(card.calc)) return `<div class="check ok">${icon('check', 14)} Checked by the calculator: differentiating the answer gives back the integrand</div>`;
   if (check === 'match') return `<div class="check ok">${icon('check', 14)} Matches the calculator</div>`;
+  if (check === 'mismatch' && !solved(card.calc)) return `<div class="check bad"><span>⚠ Wrong: the calculator differentiated this answer and did not get the integrand back.</span></div>`;
   if (check === 'mismatch') return `<div class="check bad"><span>⚠ This differs from the calculator (${renderTex(finalTex(card.calc) ?? '', false)}): the AI made a mistake somewhere.</span></div>`;
   if (card.kind === 'solve' && card.calc?.type === 'none') return `<div class="check none"><span>Not checked by the calculator${card.calc.reason ? ` (${escapeHtml(card.calc.reason.toLowerCase())})` : ''}: verify the steps yourself.</span></div>`;
   return '';
@@ -721,7 +737,6 @@ cardsEl.addEventListener('click', (e) => {
     // solve from the (possibly corrected) LaTeX: skips reading the image again
     const c: Card = { id: Math.random().toString(36).slice(2), kind: 'solve', created: Date.now(), img: card.img, rect: card.rect, prompt: '', read: tex || undefined, turns: [{ a: '', status: 'queued' }] };
     cards.unshift(c); mountCard(c, true); updateCount();
-    cardsEl.scrollTop = 0;
     void runTurn(c, 0);
   }
 });
@@ -1000,6 +1015,50 @@ window.addEventListener('keydown', (e) => {
   if (tools[k]) { setTool(tools[k]); return; }
   if (k === '0') board.resetZoom();
   if (k === '?') $<HTMLDialogElement>('#dlg-help').showModal();
+});
+
+// ====================================================================== copy, cut, paste
+// Strokes go to the system clipboard as tagged JSON, so they paste into another tab or window too.
+const CLIP_TAG = 'quickmath-strokes:';
+const editingText = () => {
+  const t = document.activeElement as HTMLElement | null;
+  return !!document.querySelector('dialog[open]') || (!!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable));
+};
+function copySelection(e: ClipboardEvent): boolean {
+  const ss = board.selectedStrokes();
+  if (editingText() || !ss.length || !e.clipboardData) return false;
+  e.preventDefault();
+  e.clipboardData.setData('text/plain', CLIP_TAG + JSON.stringify(ss.map(({ kind, color, size, points, pressure }) => ({ kind, color, size, points, pressure }))));
+  return true;
+}
+/** Strokes from clipboard text, or null if it isn't ours. Checked field by field: the text can come from anywhere. */
+function parseClip(text: string): Stroke[] | null {
+  if (!text.startsWith(CLIP_TAG)) return null;
+  try {
+    const raw: unknown = JSON.parse(text.slice(CLIP_TAG.length));
+    if (!Array.isArray(raw)) return null;
+    const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
+    const out: Stroke[] = [];
+    for (const r of raw.slice(0, 20000)) {
+      if (!r || typeof r !== 'object') continue;
+      const { kind, color, size, points, pressure } = r as Record<string, unknown>;
+      if ((kind !== 'pen' && kind !== 'highlighter') || typeof color !== 'string' || color.length > 40 || !num(size) || !Array.isArray(points)) continue;
+      const pts = points.filter((p): p is number[] => Array.isArray(p) && num(p[0]) && num(p[1])).slice(0, 50000)
+        .map((p) => [p[0], p[1], num(p[2]) ? p[2] : 0.5] as [number, number, number]);
+      if (pts.length) out.push({ id: '', kind, color, size: Math.min(Math.max(size as number, 0.1), 200), points: pts, pressure: pressure === true });
+    }
+    return out.length ? out : null;
+  } catch { return null; }
+}
+document.addEventListener('copy', (e) => { copySelection(e); });
+document.addEventListener('cut', (e) => { if (copySelection(e)) board.deleteSelection(); });
+document.addEventListener('paste', (e) => {
+  if (editingText()) return;
+  const strokes = parseClip(e.clipboardData?.getData('text/plain') ?? '');
+  if (!strokes) return;
+  e.preventDefault();
+  setTool('select');
+  board.pasteStrokes(strokes);
 });
 
 // expose for debugging / automated tests
