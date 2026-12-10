@@ -16,6 +16,10 @@
         if (sw.controller) again(); else sw.addEventListener('controllerchange', again);
       })();
     </script>
+    <script>
+      // the chosen theme before the first paint (no flash of the other one)
+      try { var t = JSON.parse(localStorage.getItem('quickmath.settings.v1') || '{}').theme; if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <meta name="color-scheme" content="light dark" />

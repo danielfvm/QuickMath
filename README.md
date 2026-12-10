@@ -22,7 +22,7 @@ Write a formula with a mouse, pen or finger, select it, and press **Solve**. Qui
 
 ### ✍️ An infinite whiteboard
 
-A pen with pressure, a highlighter for your own notes, an eraser, selection, copy and paste, pan, pinch-zoom, undo and redo. It works with a mouse, a stylus or touch, in light and dark mode, and saves itself automatically.
+A pen with pressure, a highlighter for your own notes, an eraser, selection, copy and paste, pan, zoom, undo and redo. With a pen tablet, hold `Ctrl` and drag to zoom. Turn on **circle to select** in Settings to select writing by drawing a loop around it. It works with a mouse, a stylus or touch, and saves itself automatically. Light or dark: follow your system, or switch with the sun/moon button.
 
 ### 🧮 Exact answers, every step shown
 
@@ -69,7 +69,7 @@ Click **Share** and send the link. Everyone on the board draws, erases and moves
 
 ### 💬 Ask the AI assistant (optional)
 
-Ask a question about a selection, have the steps **explained in words**, or ask a follow-up ("why step 2?"). The assistant is a 1.4 GB vision model that runs on your GPU with WebGPU. It's only downloaded once you ask for it. Its answers are labelled as AI and checked against the calculator, and any mismatch is flagged.
+Ask a question about a selection (the assistant sees your drawing, so diagrams and labels count), have the steps **explained in words**, or ask a follow-up ("why step 2?"). The assistant is a 1.4 GB vision model that runs on your GPU with WebGPU. It's only downloaded once you ask for it. Its answers are labelled as AI and checked against the calculator, and any mismatch is flagged.
 
 ### ⌨️ Shortcuts
 
@@ -80,7 +80,7 @@ Ask a question about a selection, have the steps **explained in words**, or ask 
 | `E` | Eraser | `Q` | Ask |
 | `V` | Select | `Ctrl C` / `Ctrl X` / `Ctrl V` | Copy, cut, paste (also between tabs) |
 | `Space` + drag | Pan | `Del` | Delete |
-| `Ctrl` + wheel | Zoom (`0` resets) | `Ctrl Z` / `Ctrl Shift Z` | Undo / redo |
+| `Ctrl` + wheel or drag | Zoom (`0` resets) | `Ctrl Z` / `Ctrl Shift Z` | Undo / redo |
 
 ## How it works
 

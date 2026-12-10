@@ -1,6 +1,6 @@
 // Infinite canvas: camera, vector strokes in world coordinates, tools, selection, history.
 import { getStroke } from 'perfect-freehand';
-import { scribbleSpacing } from './scribble';
+import { insidePolygon, isLoop, scribbleSpacing } from './scribble';
 
 export type Tool = 'select' | 'pen' | 'highlighter' | 'eraser' | 'pan';
 export type Point = [number, number, number]; // x, y, pressure
@@ -113,6 +113,7 @@ export class Board {
   hlSize = 22;
   eraserSize = 14; // screen px radius
   scribbleErase = true; // scribbling over strokes erases them
+  lassoSelect = false;  // a pen loop drawn around strokes selects them
 
   selection = new Set<string>();
   private selRect: Rect | null = null;       // rubber band, world coords
@@ -123,13 +124,14 @@ export class Board {
 
   private pointers = new Map<number, { x: number; y: number; type: string }>();
   private gesture: null | {
-    kind: 'draw' | 'erase' | 'pan' | 'band' | 'move' | 'pinch';
+    kind: 'draw' | 'erase' | 'pan' | 'band' | 'move' | 'pinch' | 'zoom';
     stroke?: Stroke;
     erased?: Stroke[];
     start?: { x: number; y: number };
     last?: { x: number; y: number };
     moved?: { dx: number; dy: number };
     pinch?: { dist: number; cx: number; cy: number; zoom: number; camx: number; camy: number };
+    zoom?: { x: number; y: number; zoom: number };
   } = null;
   private spaceDown = false;
   private hover: { x: number; y: number } | null = null;
@@ -409,6 +411,11 @@ export class Board {
       if (e.code === 'Space' && !isTyping(e)) { if (!this.spaceDown) { this.spaceDown = true; c.dataset.pan = '1'; } e.preventDefault(); }
     });
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') { this.spaceDown = false; delete c.dataset.pan; } });
+    // zoom cursor while Ctrl (⌘) is held
+    const zoomKey = (e: KeyboardEvent) => { if (e.ctrlKey || e.metaKey) c.dataset.zoom = '1'; else delete c.dataset.zoom; };
+    window.addEventListener('keydown', zoomKey);
+    window.addEventListener('keyup', zoomKey);
+    window.addEventListener('blur', () => delete c.dataset.zoom);
   }
 
   private onDown(e: PointerEvent) {
@@ -429,12 +436,18 @@ export class Board {
 
     const sp = { x: e.offsetX, y: e.offsetY };
     const wp = this.toWorld(sp.x, sp.y);
+    // Ctrl (⌘) + drag zooms around the point pressed: up or right zooms in. Handy with a pen tablet.
+    if ((e.ctrlKey || e.metaKey) && e.button === 0) {
+      this.gesture = { kind: 'zoom', start: sp, zoom: { x: sp.x, y: sp.y, zoom: this.cam.zoom } };
+      return;
+    }
     if (e.button === 1 || this.spaceDown || this.tool === 'pan' || (e.button === 2)) {
       this.gesture = { kind: 'pan', last: sp };
       return;
     }
     const tool = e.pointerType === 'pen' && e.button === 5 ? 'eraser' : this.tool; // pen eraser end
     if (tool === 'pen' || tool === 'highlighter') {
+      this.clearSelection(); // e.g. after circling something with the pen
       const hl = tool === 'highlighter';
       const pressure = e.pointerType === 'pen' && e.pressure > 0 && e.pressure !== 0.5;
       const s: Stroke = {
@@ -479,6 +492,11 @@ export class Board {
       this.viewChanged();
       return;
     }
+    if (g.kind === 'zoom' && g.zoom && g.start) {
+      const d = (g.start.y - sp.y) + (sp.x - g.start.x);
+      this.zoomAt(g.zoom.x, g.zoom.y, (g.zoom.zoom * Math.exp(d * 0.008)) / this.cam.zoom);
+      return;
+    }
     if (g.kind === 'pan' && g.last) { this.panBy(sp.x - g.last.x, sp.y - g.last.y); g.last = sp; return; }
 
     const events = e.getCoalescedEvents?.() ?? [e];
@@ -516,6 +534,14 @@ export class Board {
       const s = g.stroke;
       if (s.points.length === 1) s.points.push([s.points[0][0] + 0.1, s.points[0][1] + 0.1, s.points[0][2]]); // dot
       this.ev.onLive?.(null);
+      const circled = s.kind === 'pen' && this.lassoSelect ? this.circled(s) : [];
+      if (circled.length) {
+        // the loop itself isn't kept: it selects what it goes around (the pen stays the tool)
+        this.selection = new Set(circled.map((c) => c.id));
+        this.emitSelection();
+        this.invalidate();
+        return;
+      }
       const crossed = s.kind === 'pen' && this.scribbleErase ? this.scribbledOver(s) : [];
       if (crossed.length) {
         this.commit({ t: 'remove', strokes: crossed });
@@ -532,6 +558,18 @@ export class Board {
     this.invalidate();
   }
 
+  /** Strokes a loop goes around: nearly all of their ink lies inside it. */
+  private circled(loop: Stroke): Stroke[] {
+    if (!isLoop(loop.points)) return [];
+    const lb = this.cached(loop).bbox;
+    return this.strokes.filter((s) => {
+      const b = this.cached(s).bbox;
+      if (b.x < lb.x || b.y < lb.y || b.x + b.w > lb.x + lb.w || b.y + b.h > lb.y + lb.h) return false;
+      const inside = s.points.filter(([x, y]) => insidePolygon(x, y, loop.points)).length;
+      return inside >= s.points.length * 0.9;
+    });
+  }
+
   /** Strokes a scribble crosses out: most of their ink lies within the zigzag. */
   private scribbledOver(sc: Stroke): Stroke[] {
     const spacing = scribbleSpacing(sc.points);
@@ -540,7 +578,7 @@ export class Board {
     const sb = this.cached(sc).bbox;
     // only ink within the scribble's outline (plus a small margin) counts: a loose zigzag's wide
     // radius must not reach the neighbouring symbols
-    const m = Math.max(sc.size * 2, r * 0.2);
+    const m = Math.max(sc.size * 2, r * 0.1);
     const pad = { x: sb.x - m, y: sb.y - m, w: sb.w + 2 * m, h: sb.h + 2 * m };
     const pts = sc.points;
     const hit: Stroke[] = [];
@@ -554,7 +592,7 @@ export class Board {
           if (distToSegment(x, y, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]) <= r) { inside++; break; }
         }
       }
-      if (inside >= s.points.length * 0.6) hit.push(s);
+      if (inside >= s.points.length * 0.7) hit.push(s);
     }
     return hit;
   }

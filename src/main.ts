@@ -17,6 +17,8 @@ interface Settings {
   readerBase: string;      // folder with the reader models (subfolders per model); empty = Hugging Face
   assistantOk: boolean;    // the user agreed to download the assistant model
   scribbleErase: boolean;
+  lassoSelect: boolean;    // a pen loop around writing selects it
+  theme: 'system' | 'light' | 'dark';
 }
 const SETTINGS_KEY = 'quickmath.settings.v1';
 const REPO_URL = 'https://github.com/danielfvm/QuickMath';
@@ -24,7 +26,7 @@ const REPO_URL = 'https://github.com/danielfvm/QuickMath';
 const ASSISTANT_URL = 'https://huggingface.co/openbmb/MiniCPM-OCR-1.0-gguf/resolve/main/';
 const settings: Settings = {
   modelId: 'q4', baseUrl: ASSISTANT_URL, autoLoad: false, solveTemp: 0.2, maxTokens: 2048, signal: '',
-  reader: 's2t104', readerBase: '', assistantOk: false, scribbleErase: true,
+  reader: 's2t104', readerBase: '', assistantOk: false, scribbleErase: true, lassoSelect: false, theme: 'system',
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'),
 };
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -54,7 +56,9 @@ function solvePrompt(card: Card): string {
   const tex = (card.read ?? '').split('\n').map((l) => `$$${l}$$`).join('\n');
   const hint = calcHint(card.calc);
   const tail = hint ? `\n\n${hint}` : '';
-  if (card.kind === 'ask') return `Question about this math: ${card.turns[0].q}\n\n${tex}\n\nAnswer step by step. Use LaTeX for math.${tail}`;
+  // Ask also gets the picture (see buildMessages): the reader reads one formula and drops labels, diagrams and arrows
+  // (the reader's text isn't repeated: for a diagram it is garbled and the model argued with it)
+  if (card.kind === 'ask') return `Question about this drawing: ${card.turns[0].q}\n\nAnswer step by step. Use LaTeX for math.${tail}`;
   // the calculator's own working, for the model to put into words
   const steps = card.calc?.steps;
   if (steps?.length) return `Explain step by step how to solve\n\n${tex}\n\nUse LaTeX for math. Use these steps from a calculator (they are all correct):\n${steps.map((x) => `- ${x}`).join('\n')}\n- final answer: $${finalTex(card.calc)}$`;
@@ -115,6 +119,7 @@ document.querySelector('#app')!.innerHTML = `
     <div class="spacer"></div>
     <button class="share-btn" id="btn-share" title="Work together on this board"></button>
     <a class="icon-btn" id="btn-repo" href="${REPO_URL}" target="_blank" rel="noopener" title="Source code on GitHub">${icon('github')}</a>
+    <button class="icon-btn" id="btn-theme" title="Switch theme"><span class="i-moon">${icon('moon')}</span><span class="i-sun">${icon('sun')}</span></button>
     <button class="icon-btn" id="btn-help" title="Shortcuts (?)">${icon('help')}</button>
     <button class="icon-btn" id="btn-settings" title="Settings">${icon('settings')}</button>
     <button class="icon-btn" id="btn-panel" title="Toggle results panel">${icon('panel')}</button>
@@ -167,7 +172,7 @@ document.querySelector('#app')!.innerHTML = `
     <table class="keys">
       <tr><td><kbd>P</kbd> <kbd>B</kbd></td><td>Pen</td><td><kbd>H</kbd></td><td>Highlighter</td></tr>
       <tr><td><kbd>E</kbd></td><td>Eraser</td><td><kbd>V</kbd></td><td>Select</td></tr>
-      <tr><td><kbd>Space</kbd> drag</td><td>Pan</td><td><kbd>Ctrl</kbd> + wheel</td><td>Zoom</td></tr>
+      <tr><td><kbd>Space</kbd> drag</td><td>Pan</td><td><kbd>Ctrl</kbd> + wheel or drag</td><td>Zoom</td></tr>
       <tr><td><kbd>Ctrl Z</kbd></td><td>Undo</td><td><kbd>Ctrl Shift Z</kbd></td><td>Redo</td></tr>
       <tr><td><kbd>Ctrl A</kbd></td><td>Select all</td><td><kbd>Del</kbd></td><td>Delete selection</td></tr>
       <tr><td><kbd>S</kbd></td><td>Solve selection</td><td><kbd>L</kbd></td><td>LaTeX of selection</td></tr>
@@ -175,7 +180,7 @@ document.querySelector('#app')!.innerHTML = `
       <tr><td><kbd>Ctrl C</kbd> <kbd>Ctrl X</kbd></td><td>Copy / cut selection</td><td><kbd>Ctrl V</kbd></td><td>Paste at the pointer</td></tr>
       <tr><td><kbd>Esc</kbd></td><td>Deselect</td><td></td><td></td></tr>
     </table>
-    <p class="muted">Middle mouse or right drag pans too. Pinch with two fingers on touch screens. The back end of a stylus erases. Scribble over writing with the pen to erase it (can be turned off in Settings).</p>
+    <p class="muted">Middle mouse or right drag pans too. Pinch with two fingers on touch screens. The back end of a stylus erases. Scribble over writing with the pen to erase it (can be turned off in Settings). Circling writing with the pen can select it (turn on in Settings).</p>
     <p class="muted">QuickMath is open source: <a href="${REPO_URL}" target="_blank" rel="noopener">${REPO_URL.replace('https://', '')}</a></p>
     <form method="dialog"><button class="btn">Close</button></form>
   </dialog>
@@ -201,6 +206,24 @@ const board = new Board($<HTMLCanvasElement>('#board'), {
 });
 board.setTool('pen');
 board.scribbleErase = settings.scribbleErase;
+board.lassoSelect = settings.lassoSelect;
+
+// ====================================================================== light / dark
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => settings.theme === 'dark' || (settings.theme === 'system' && systemDark.matches);
+function applyTheme() {
+  if (settings.theme === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = settings.theme;
+  document.querySelector('#btn-theme')?.setAttribute('title', isDark() ? 'Switch to light mode' : 'Switch to dark mode');
+  board.invalidate();
+}
+applyTheme();
+systemDark.addEventListener('change', applyTheme);
+$('#btn-theme').addEventListener('click', () => {
+  settings.theme = isDark() ? 'light' : 'dark';
+  saveSettings();
+  applyTheme();
+});
 updateEmptyHint();
 $<HTMLButtonElement>('#btn-undo').disabled = true;
 $<HTMLButtonElement>('#btn-redo').disabled = true;
@@ -365,7 +388,10 @@ async function startCard(kind: Kind, img: string, rect: Rect, question?: string,
 }
 
 function buildMessages(card: Card, upto: number): Message[] {
-  const msgs: Message[] = [card.read !== undefined
+  const askWithImage = card.kind === 'ask' && card.read !== undefined && !explainPrompt(card.calc, card.turns[0].q);
+  const msgs: Message[] = [askWithImage
+    ? { role: 'user', content: [{ type: 'image', data: dataUrlToBuffer(card.img) }, { type: 'text', text: solvePrompt(card) }] }
+    : card.read !== undefined
     ? { role: 'user', content: solvePrompt(card) }
     // LaTeX cards (and results saved by an older version) send the image itself
     : { role: 'user', content: [{ type: 'image', data: dataUrlToBuffer(card.img) }, { type: 'text', text: card.prompt }] }];
@@ -857,7 +883,11 @@ function openSettings() {
       <label>Assistant location (URL folder with the .gguf files)
         <input name="baseUrl" value="${escapeHtml(settings.baseUrl)}"/>
       </label>
+      <label>Appearance
+        <select name="theme">${(['system', 'light', 'dark'] as const).map((t) => `<option value="${t}" ${t === settings.theme ? 'selected' : ''}>${{ system: 'Same as the system', light: 'Light', dark: 'Dark' }[t]}</option>`).join('')}</select>
+      </label>
       <label class="row"><input type="checkbox" name="scribbleErase" ${settings.scribbleErase ? 'checked' : ''}/> Scribble over writing to erase it</label>
+      <label class="row"><input type="checkbox" name="lassoSelect" ${settings.lassoSelect ? 'checked' : ''}/> Circle writing with the pen to select it</label>
       <div class="storage-row"><span>Downloaded model files are kept in browser storage, so later visits start fast and work offline. <b id="cache-size">…</b></span>
         <button type="button" class="btn sm" id="btn-clear-cache">Delete</button></div>
       <label>Connection server for shared boards <span class="muted">(empty: the public PeerJS server)</span>
@@ -903,6 +933,11 @@ function openSettings() {
     settings.readerBase = String(f.get('readerBase') ?? '').trim();
     settings.scribbleErase = f.get('scribbleErase') === 'on';
     board.scribbleErase = settings.scribbleErase;
+    settings.lassoSelect = f.get('lassoSelect') === 'on';
+    board.lassoSelect = settings.lassoSelect;
+    const th = String(f.get('theme'));
+    settings.theme = th === 'light' || th === 'dark' ? th : 'system';
+    applyTheme();
     if (reader.state !== 'idle' && prevReader !== settings.reader + '|' + settings.readerBase && usesSmallReader()) void loadReader().catch(() => {});
     saveSettings();
     renderChip();

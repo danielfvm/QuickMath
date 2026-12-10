@@ -1,5 +1,5 @@
 // Tool checks: highlighter is excluded from model input, eraser, undo/redo, zoom, Ask, dark mode, narrow layout.
-import { launch, write, stroke, scribble, scribbleWide, sleep, shots } from './common.mjs';
+import { launch, write, stroke, scribble, scribbleWide, sleep, shots, waitCard } from './common.mjs';
 const { browser: b, page: p, errors } = await launch('http://localhost:5173/');
 const n = () => p.evaluate(() => window.quickmath.board.strokes.length);
 const line = async (x0, y0, x1, y1) => { await p.mouse.move(x0, y0); await p.mouse.down(); await p.mouse.move(x1, y1, { steps: 12 }); await p.mouse.up(); };
@@ -57,6 +57,35 @@ await stroke(p, scribble(285, 245, 120, 75, 7));
 console.log('setting off: scribble kept, nothing erased:', await n() === k2 + 1, '| stored setting:', await p.evaluate(() => JSON.parse(localStorage.getItem('quickmath.settings.v1')).scribbleErase));
 await p.screenshot({ path: shots + '3c-scribble.png' });
 
+// Circle to select (off by default): a pen loop around writing selects it instead of drawing
+await p.evaluate(() => window.quickmath.board.clearAll());
+await p.keyboard.press('b');
+await write(p, '3x+5=20', 330, 300, 50);
+const w0 = await n();
+// like a hand-drawn lasso: an ellipse that overshoots its start a little
+const loop = (cx, cy, rx, ry, turns = 1.1) => Array.from({ length: 60 }, (_, i) => { const t = -1.9 + (i / 59) * turns * 2 * Math.PI; return [cx + rx * Math.cos(t) * (1 + 0.04 * Math.sin(3 * t)), cy + ry * Math.sin(t)]; });
+await stroke(p, loop(480, 325, 230, 90));
+console.log('LASSO off (default): loop kept as ink:', await n() === w0 + 1, '| selected:', await p.evaluate(() => window.quickmath.board.selection.size));
+await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control');
+await p.click('#btn-settings');
+await p.$eval('#dlg-settings [name=lassoSelect]', (c) => { c.checked = true; });
+await p.click('#dlg-settings button[value=ok]');
+await stroke(p, loop(480, 325, 230, 90));
+console.log('LASSO on: selected', await p.evaluate(() => window.quickmath.board.selection.size), 'of', w0, '| no ink added:', await n() === w0, '| tool still pen:', await p.evaluate(() => window.quickmath.board.tool), '| action bar shown:', await p.$eval('#sel-bar', (e) => !e.hidden));
+await p.screenshot({ path: shots + '3e-lasso.png' });
+await p.keyboard.press('s'); await sleep(300); await waitCard(p, 'solve');
+console.log('LASSO then S solves it:', await p.$eval('.card.kind-solve .final', (e) => e.innerText.replace(/\s+/g, ' ')).catch(() => 'no final'));
+await stroke(p, [[200, 600], [260, 620]]);
+console.log('next pen stroke deselects:', await p.evaluate(() => window.quickmath.board.selection.size) === 0, '| and is ink:', await n() === w0 + 1);
+const w1 = await n();
+await stroke(p, loop(800, 650, 60, 60));
+console.log('loop around nothing stays ink (a "0"):', await n() === w1 + 1);
+await stroke(p, loop(330, 325, 60, 60, 0.6));
+console.log('half a loop stays ink:', await n() === w1 + 2, '| selected:', await p.evaluate(() => window.quickmath.board.selection.size));
+await p.click('#btn-settings');
+await p.$eval('#dlg-settings [name=lassoSelect]', (c) => { c.checked = false; });
+await p.click('#dlg-settings button[value=ok]');
+
 // Copy, cut and paste (through the real clipboard events)
 await p.evaluate(() => window.quickmath.board.clearAll());
 await p.keyboard.press('b');
@@ -103,14 +132,41 @@ const scrolledDown = await p.$eval('#cards', (c) => c.scrollTop);
 await p.evaluate(() => window.quickmath.board.selectAll()); await p.click('#sel-bar [data-act="solve"]');
 await sleep(900);
 console.log('NEW RESULT in view: list was at', scrolledDown, 'px, now at', await p.$eval('#cards', (c) => c.scrollTop), '| newest is a solution:', await p.$eval('#cards .card', (c) => c.classList.contains('kind-solve')));
+// Ctrl + drag zooms around the point pressed (up: in, down: out), and draws nothing
+await p.keyboard.press('b');
+const cz = () => p.evaluate(() => window.quickmath.board.cam.zoom);
+const anchor = () => p.evaluate(() => { const w = window.quickmath.board.toWorld(500, 400); return [w.x.toFixed(2), w.y.toFixed(2)].join(','); });
+const s0 = await n(), z0d = await cz(), a0 = await anchor();
+await p.keyboard.down('Control'); await p.mouse.move(500, 400); await p.mouse.down(); await p.mouse.move(500, 300, { steps: 10 });
+const zIn = await cz();
+await p.mouse.move(500, 550, { steps: 10 }); await p.mouse.up(); await p.keyboard.up('Control');
+const zOut = await cz();
+console.log('CTRL-DRAG zoom: in', zIn > z0d * 1.5, '| out', zOut < z0d, '| point pressed stays put:', await anchor() === a0, '| nothing drawn:', await n() === s0, `(${z0d.toFixed(2)} → ${zIn.toFixed(2)} → ${zOut.toFixed(2)})`);
+await p.evaluate(() => window.quickmath.board.resetZoom());
 // zoom with ctrl+wheel
 const z0 = await p.evaluate(() => window.quickmath.board.cam.zoom);
 await p.keyboard.down('Control'); await p.mouse.move(600, 400); await p.mouse.wheel({ deltaY: -300 }); await p.keyboard.up('Control');
 console.log('zoom in:', (await p.evaluate(() => window.quickmath.board.cam.zoom)) > z0);
 await p.keyboard.press('Escape'); await p.keyboard.press('0');
 await p.screenshot({ path: shots + '7-tools.png' });
-await p.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
-await new Promise((r) => setTimeout(r, 300));
+// light / dark: follows the system by default; the top-bar button and Settings override it
+const bg = () => p.evaluate(() => { const c = document.querySelector('#board'); const x = document.createElement('canvas'); x.width = x.height = 1; x.getContext('2d').drawImage(c, 5, 300, 1, 1, 0, 0, 1, 1); const d = x.getContext('2d').getImageData(0, 0, 1, 1).data; return d[0] + d[1] + d[2] < 200 ? 'dark' : 'light'; });
+await p.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]); await sleep(200);
+console.log('THEME system light:', await bg());
+await p.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]); await sleep(200);
+console.log('THEME system dark:', await bg(), '| button:', await p.$eval('#btn-theme', (b) => b.title));
+await p.click('#btn-theme'); await sleep(200);
+console.log('THEME button → light (system still dark):', await bg(), '| saved:', await p.evaluate(() => JSON.parse(localStorage.getItem('quickmath.settings.v1')).theme));
+await p.reload({ waitUntil: 'networkidle0' }); await sleep(300);
+console.log('THEME kept after reload:', await bg(), '| attr before app code:', await p.evaluate(() => document.documentElement.dataset.theme));
+await p.click('#btn-settings');
+await p.select('#dlg-settings select[name=theme]', 'system');
+await p.click('#dlg-settings button[value=ok]'); await sleep(200);
+console.log('THEME settings → system:', await bg());
+await p.click('#btn-theme'); await sleep(200);
+console.log('THEME button → light again:', await bg());
+await p.click('#btn-theme'); await sleep(200);
+console.log('THEME button → dark:', await bg());
 await p.screenshot({ path: shots + '8-dark.png' });
 await p.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
 await new Promise((r) => setTimeout(r, 400));
